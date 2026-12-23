@@ -7,11 +7,21 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from downloader import Downloader  # noqa: E402
-
 out, lock = sys.stdout, threading.Lock()
 sys.stdout = sys.stderr  # only our own messages may go to the app
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from updates import Updates  # noqa: E402
+
+laptop, library, data, ffmpeg, node = sys.argv[1:6]
+updates = Updates(Path(data) / "yt-dlp")
+updates.use_newest()
+try:
+    from downloader import Downloader  # noqa: E402
+except Exception:
+    if not updates.drop():
+        raise
+    from downloader import Downloader  # noqa: E402
 
 
 def say(message):
@@ -51,13 +61,13 @@ def answer(ask, url):
 
 
 def main():
-    laptop, library, data, ffmpeg, node = sys.argv[1:6]
     downloads = Downloader({"laptop": laptop, "library": library}, Path(data) / "tmp", lambda job: say({"job": job}), {
         "ffmpeg_location": ffmpeg,
         "js_runtimes": {"node": {"path": node}},
         "cachedir": str(Path(data) / "cache"),
     })
     pages = ThreadPoolExecutor(1)
+    threading.Thread(target=updates.watch, args=(lambda: say({"updated": True}),), daemon=True).start()
     for line in sys.stdin:
         m = json.loads(line)
         if m["do"] == "page":
@@ -68,9 +78,9 @@ def main():
             downloads.add_stream(m["url"], m["name"], m["headers"], m["place"])
         elif m["do"] == "cancel":
             downloads.cancel(m["id"])
-        elif m["do"] == "retry":
-            downloads.retry(m["id"])
-    os._exit(0)  # the app was closed
+        elif m["do"] == "again":
+            downloads.again(m)
+    os._exit(0)  # the app was closed, or wants a fresh engine
 
 
 main()

@@ -3,6 +3,7 @@ import itertools
 import re
 import shutil
 import threading
+import time
 from pathlib import Path
 
 import yt_dlp
@@ -37,7 +38,7 @@ class Downloader:
         self.on_change = on_change
         self.options = options  # where yt-dlp finds its helpers
         self.jobs = {}
-        self.ids = itertools.count(1)
+        self.ids = itertools.count(int(time.time() * 1000))  # never the same after a restart
         self.cond = threading.Condition(threading.RLock())
         shutil.rmtree(self.tmp, ignore_errors=True)  # leftovers of cancelled downloads
         threading.Thread(target=self._work, daemon=True).start()
@@ -56,17 +57,23 @@ class Downloader:
 
     def cancel(self, job_id):
         with self.cond:
-            job = self.jobs[job_id]
-            if job["state"] in ACTIVE:
+            job = self.jobs.get(job_id)
+            if job and job["state"] in ACTIVE:
                 running = job["state"] == "downloading"
                 job["cancel"] = True
                 self._set(job, state="cancelled", text="Cancelled")
                 if not running:
                     self._clean(job)
 
-    def retry(self, job_id):
+    def again(self, old):
+        """Try a job again, also one that an earlier engine did not finish."""
         with self.cond:
-            job = self.jobs[job_id]
+            job = self.jobs.get(old["id"])
+            if not job:
+                job = {"id": old["id"], "url": old["url"], "headers": old["headers"], "cancel": False,
+                       "place": old["place"], "state": "failed", "checked": old["checked"],
+                       "name": old["name"], "text": ""}
+                self.jobs[job["id"]] = job
             if job["state"] not in ("failed", "cancelled") or job.get("busy"):
                 return
             job["cancel"] = False
@@ -95,7 +102,7 @@ class Downloader:
     def _set(self, job, **fields):
         with self.cond:
             job.update(fields)
-            self.on_change({k: job[k] for k in ("id", "name", "state", "text", "place")})
+            self.on_change({k: job[k] for k in ("id", "name", "state", "text", "place", "url", "headers", "checked")})
             self.cond.notify_all()
 
     def _unique(self, name, job):

@@ -48,39 +48,100 @@ function showLibrary() {
 }
 
 // ---- the download engine (yt-dlp) ----
+const ACTIVE = ['checking', 'queued', 'downloading'];
+const waiting = []; // for the next engine, while there is none
+let crashes = [], restart = null, updated = false;
+
 function startEngine() {
-  engine = spawn(path.join(ENGINE, 'python', 'python.exe'), ['-I', '-B', '-X', 'utf8', path.join(ENGINE, 'engine.py'),
+  if (quitting) return;
+  clearTimeout(restart);
+  restart = null;
+  updated = false;
+  const mine = engine = spawn(path.join(ENGINE, 'python', 'python.exe'), ['-I', '-B', '-X', 'utf8', path.join(ENGINE, 'engine.py'),
     laptopFolder(), libraryFolder(), path.join(app.getPath('userData'), 'engine'), path.join(ENGINE, 'bin'), process.execPath],
   { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
-  engine.stdin.on('error', () => {});
-  readline.createInterface({ input: engine.stdout }).on('line', line => {
-    const msg = JSON.parse(line);
-    if (msg.job) {
-      jobs.set(msg.job.id, msg.job);
-      toUi('job', msg.job);
-      if (msg.job.state === 'done' && msg.job.place === 'library') showLibrary();
-    } else if (msg.answer) {
-      answers.get(msg.answer)?.(msg.link);
-      answers.delete(msg.answer);
-    }
-  });
+  mine.stdin.on('error', () => {});
+  readline.createInterface({ input: mine.stdout }).on('line', heard);
+  let over = false;
   const stopped = () => {
-    if (quitting) return;
-    quitting = true;
-    dialog.showErrorBox('WorthIt', 'The downloader stopped working. Please open the app again.');
-    app.quit();
+    if (over) return;
+    over = true;
+    engineStopped(mine);
   };
-  engine.on('error', stopped);
-  engine.on('exit', stopped);
+  mine.on('error', stopped);
+  mine.on('close', stopped); // after its last message was read
+  mine.on('exit', () => setTimeout(() => mine.stdout.destroy(), 2000)); // a helper may still hold the line
+  // carry on where the last engine stopped
+  for (const [ask, { url }] of answers) tell({ do: 'page', ask, url });
+  for (const job of jobs.values()) if (ACTIVE.includes(job.state)) tell({ ...job, do: 'again' });
+  for (const msg of waiting.splice(0)) tell(msg);
 }
 
-const tell = msg => engine.stdin.write(JSON.stringify(msg) + '\n');
+function heard(line) {
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; } // not one of ours
+  if (msg?.job) {
+    showJob(msg.job);
+    if (msg.job.state === 'done' && msg.job.place === 'library') showLibrary();
+  } else if (msg?.answer) {
+    answers.get(msg.answer)?.resolve(msg.link);
+    answers.delete(msg.answer);
+  } else if (msg?.updated) {
+    updated = true;
+  }
+  // a newer yt-dlp is ready: start again with it as soon as nothing is downloading
+  if (updated && engine && !working()) {
+    const old = engine;
+    engine = null;
+    old.stdin.end();
+  }
+}
+
+function showJob(job) {
+  jobs.set(job.id, job);
+  const { id, name, state, text, place: to } = job;
+  toUi('job', { id, name, state, text, place: to });
+}
+
+const working = () => [...jobs.values()].filter(j => ACTIVE.includes(j.state)).length;
+
+function engineStopped(old) {
+  if (quitting) return;
+  if (engine !== old) return startEngine(); // it was asked to stop, for the update
+  engine = null;
+  const now = Date.now();
+  crashes = [...crashes.filter(t => now - t < 60_000), now];
+  const giveUp = crashes.length > 3;
+  for (const job of jobs.values()) {
+    if (job.state === 'downloading' || (giveUp && ACTIVE.includes(job.state))) {
+      showJob({ ...job, state: 'failed', text: 'The downloader stopped. Try again' });
+    }
+  }
+  if (!giveUp) {
+    restart = setTimeout(startEngine, 1000);
+    return;
+  }
+  crashes = [];
+  for (const { resolve } of answers.values()) resolve(null);
+  answers.clear();
+  dialog.showMessageBox(win, {
+    type: 'error', title: 'WorthIt', message: 'The downloader keeps stopping.',
+    detail: 'Your library still works. The downloader starts again with your next download.',
+  });
+}
+
+function tell(msg) {
+  if (engine) return void engine.stdin.write(JSON.stringify(msg) + '\n');
+  waiting.push(msg);
+  if (!restart && !updated) startEngine();
+}
 
 // The clean link if yt-dlp knows this page as a single video, else null
 const videoPage = url => new Promise(resolve => {
   const ask = nextAsk++;
-  answers.set(ask, resolve);
-  tell({ do: 'page', ask, url });
+  if (!engine && !restart && !updated) return resolve(null); // it gave up
+  answers.set(ask, { url, resolve }); // asked again when an engine starts
+  if (engine) tell({ do: 'page', ask, url });
 });
 
 const watcher = new VideoWatcher({ videoPage });
@@ -232,7 +293,7 @@ const actions = {
     else tell({ do: 'stream', url: item.url, name, headers: item.headers, place: to });
   },
   cancel: id => tell({ do: 'cancel', id }),
-  retry: id => tell({ do: 'retry', id }),
+  retry: id => { if (jobs.has(id)) tell({ ...jobs.get(id), do: 'again' }); },
   folder: () => {
     fs.mkdirSync(laptopFolder(), { recursive: true });
     shell.openPath(laptopFolder());
@@ -273,7 +334,7 @@ function start() {
   });
   win.on('resize', place);
   win.on('close', event => {
-    const n = [...jobs.values()].filter(j => ['checking', 'queued', 'downloading'].includes(j.state)).length;
+    const n = working();
     if (n && !quitting && dialog.showMessageBoxSync(win, {
       type: 'question', title: 'WorthIt', buttons: ['Close', 'Keep downloading'], defaultId: 1, cancelId: 1,
       message: `${n} download${n > 1 ? 's are' : ' is'} not finished. Close anyway?`,

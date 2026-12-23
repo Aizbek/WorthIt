@@ -10,6 +10,7 @@ A Windows app that saves videos from the web. Play a video in its built-in brows
 - One download at a time, the rest wait in a queue
 - Save to the laptop or to the app's own library
 - Groups the library by show
+- Keeps its downloader (yt-dlp) up to date by itself
 
 Protected (DRM) videos, such as Netflix, can't be saved.
 
