@@ -1,0 +1,48 @@
+{
+  "name": "worthit",
+  "productName": "WorthIt",
+  "version": "1.3.0",
+  "description": "WorthIt",
+  "author": "Aizbek",
+  "private": true,
+  "main": "main.js",
+  "build": {
+    "appId": "VideoDownloader",
+    "npmRebuild": false,
+    "files": [
+      "main.js",
+      "watcher.js",
+      "player.js",
+      "preload.js",
+      "ui.html",
+      "ui.js",
+      "icon.ico"
+    ],
+    "extraResources": [
+      {
+        "from": "../engine",
+        "to": "engine"
+      }
+    ],
+    "electronLanguages": [
+      "en-US"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "artifactName": "WorthIt-Setup.${ext}",
+      "createDesktopShortcut": "always"
+    }
+  },
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder --win"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  }
+}

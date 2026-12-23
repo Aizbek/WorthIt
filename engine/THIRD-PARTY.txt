@@ -1,0 +1,12 @@
+WorthIt includes these programs, unchanged:
+
+FFmpeg 9.0.2 essentials build, GNU GPL version 3 (see GPL-3.0.txt)
+  https://ffmpeg.org    build: https://www.gyan.dev/ffmpeg/builds/    source: https://github.com/FFmpeg/FFmpeg
+yt-dlp 2026.12.12 and yt-dlp-ejs, The Unlicense
+  https://github.com/yt-dlp/yt-dlp
+Python 3.12, PSF License
+  https://www.python.org
+Electron, MIT License (see LICENSE.electron.txt)
+  https://www.electronjs.org
+
+The Python packages keep their own licences in python/Lib/site-packages.

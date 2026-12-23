@@ -8,7 +8,6 @@ from pathlib import Path
 import yt_dlp
 from yt_dlp.utils import DownloadCancelled, sanitize_filename
 
-APP = Path(__file__).resolve().parent
 ACTIVE = ("checking", "queued", "downloading")
 
 
@@ -32,9 +31,11 @@ def explain(error):
 
 
 class Downloader:
-    def __init__(self, dest, tmp, on_change):
-        self.dest, self.tmp = Path(dest), Path(tmp)
+    def __init__(self, places, tmp, on_change, options):
+        self.places = {k: Path(v) for k, v in places.items()}  # where a video can be saved
+        self.tmp = Path(tmp)
         self.on_change = on_change
+        self.options = options  # where yt-dlp finds its helpers
         self.jobs = {}
         self.ids = itertools.count(1)
         self.cond = threading.Condition(threading.RLock())
@@ -42,16 +43,16 @@ class Downloader:
         threading.Thread(target=self._work, daemon=True).start()
 
     # ---- called from the app ----
-    def add_link(self, url):
+    def add_link(self, url, place):
         """A normal page link: look up its title first; playlists become many rows."""
         url = url.strip()
         if "://" not in url:
             url = "https://" + url
-        job = self._new(url, url, {}, "checking")
+        job = self._new(url, url, {}, "checking", place)
         threading.Thread(target=self._check, args=(job,), daemon=True).start()
 
-    def add_stream(self, url, name, headers):
-        self._new(url, name, headers, "queued")
+    def add_stream(self, url, name, headers, place):
+        self._new(url, name, headers, "queued", place)
 
     def cancel(self, job_id):
         with self.cond:
@@ -80,9 +81,9 @@ class Downloader:
             return sum(j["state"] in ACTIVE for j in self.jobs.values())
 
     # ---- internals ----
-    def _new(self, url, name, headers, state):
+    def _new(self, url, name, headers, state, place):
         with self.cond:
-            job = {"id": next(self.ids), "url": url, "headers": headers, "cancel": False,
+            job = {"id": next(self.ids), "url": url, "headers": headers, "cancel": False, "place": place,
                    "state": None, "checked": state == "queued", "name": name, "text": ""}
             if job["checked"]:
                 job["name"] = self._unique(name, job)
@@ -94,14 +95,15 @@ class Downloader:
     def _set(self, job, **fields):
         with self.cond:
             job.update(fields)
-            self.on_change({k: job[k] for k in ("id", "name", "state", "text")})
+            self.on_change({k: job[k] for k in ("id", "name", "state", "text", "place")})
             self.cond.notify_all()
 
     def _unique(self, name, job):
         base = sanitize_filename(name).strip(" .")[:150] or "Video"
-        taken = {p.stem.lower() for p in self.dest.glob("*")} if self.dest.exists() else set()
+        dest = self.places[job["place"]]
+        taken = {p.stem.lower() for p in dest.glob("*")} if dest.exists() else set()
         taken |= {j["name"].lower() for j in self.jobs.values()
-                  if j is not job and j["state"] not in ("failed", "cancelled")}
+                  if j is not job and j["place"] == job["place"] and j["state"] not in ("failed", "cancelled")}
         result, n = base, 2
         while result.lower() in taken:
             result, n = f"{base} ({n})", n + 1
@@ -112,9 +114,7 @@ class Downloader:
             "quiet": True, "no_warnings": True, "noprogress": True, "logger": _Silent(),
             "noplaylist": True, "socket_timeout": 30,
             "http_headers": dict(job["headers"]),
-            "ffmpeg_location": str(APP / "bin"),
-            "js_runtimes": {"node": {}},
-            "cachedir": str(APP / "data" / "cache"),
+            **self.options,
             **more,
         }
 
@@ -139,7 +139,7 @@ class Downloader:
                     name = e.get("title") or f"{info.get('title') or 'Video'} {i + 1}"
                     url = e.get("url") or e["webpage_url"]
                     if i:
-                        self._new(url, name, {}, "queued")
+                        self._new(url, name, {}, "queued", job["place"])
                     else:
                         job.update(url=url, checked=True)
                         self._set(job, state="queued", text="Waiting", name=self._unique(name, job))
@@ -201,7 +201,8 @@ class Downloader:
             if d["status"] == "started":
                 self._set(job, text="Finishing")
 
-        self.dest.mkdir(parents=True, exist_ok=True)
+        dest = self.places[job["place"]]
+        dest.mkdir(parents=True, exist_ok=True)
         with yt_dlp.YoutubeDL(self._options(
                 job,
                 format="bv*+ba/b",
@@ -209,9 +210,9 @@ class Downloader:
                 merge_output_format="mp4",
                 postprocessors=[{"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"}],
                 outtmpl=job["name"].replace("%", "%%") + ".%(ext)s",
-                paths={"home": str(self.dest), "temp": str(self.tmp / str(job["id"]))},
+                paths={"home": str(dest), "temp": str(self.tmp / str(job["id"]))},
                 retries=10, fragment_retries=10, skip_unavailable_fragments=False,
-                concurrent_fragment_downloads=4,
+                concurrent_fragment_downloads=8,  # keeps its share of the line while a page loads
                 progress_hooks=[progress], postprocessor_hooks=[finishing])) as ydl:
             info = ydl.extract_info(job["url"], download=True)
         if info.get("entries") is not None:
